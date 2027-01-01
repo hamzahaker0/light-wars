@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>حرب الألوان</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#101c3a;color:#fff;font:16px system-ui,sans-serif;overflow:hidden}
+video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:cover}
+.screen{position:fixed;top:0;right:0;bottom:0;left:0;padding:16px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+.screen>*{margin-top:10px}
+[hidden]{display:none!important}
+input,button{font:inherit;padding:14px;border-radius:10px;border:0;width:100%;max-width:340px;text-align:center}
+button{background:#ffd23f;color:#101c3a;font-weight:700}
+.box{background:rgba(16,28,58,.85);padding:10px;border-radius:10px;text-align:center;max-width:340px}
+#frame{position:fixed;left:30%;width:40%;top:18%;height:54%;border:3px dashed #ffd23f}
+#frame:after{content:"";position:absolute;top:50%;width:100%;border-top:2px dashed #ffd23f}
+#cross{position:fixed;left:50%;top:50%;width:46px;height:46px;margin:-23px;border:3px solid #ffd23f;border-radius:50%}
+#flash{position:fixed;top:0;right:0;bottom:0;left:0;background:red;opacity:0;pointer-events:none}
+#fire{height:84px;background:#ff4d5a;color:#fff;font-size:26px}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+
+<div id="join" class="screen">
+  <h1>حرب الألوان</h1>
+  <input id="name" placeholder="اسمك" maxlength="12">
+  <input id="room" placeholder="كود الغرفة (أي كلمة بالإنجليزي)" maxlength="8">
+  <button id="go">ادخل</button>
+  <div id="msg" class="box" hidden></div>
+</div>
+
+<div id="photo" class="screen" hidden>
+  <div id="frame"></div>
+  <div id="tip" class="box"></div>
+  <button id="snap">صوّر</button>
+</div>
+
+<div id="game" class="screen" hidden>
+  <div id="cross"></div>
+  <div id="hud" class="box"></div>
+  <div id="log" class="box">وجّه على صاحبك واضرب</div>
+  <button id="fire">اضرب</button>
+  <button id="again">ابدأ من جديد (دمي وصورتي)</button>
+</div>
+<div id="flash"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// الصق بيانات مشروعك هنا بدل null، ولازم يكون فيها databaseURL
+const firebaseConfig = {
+  apiKey: "AIzaSyDbyKXUvtlk-LzGHXfh6rahYXS6ujElrDc",
+  authDomain: "fighting-game-ff143.firebaseapp.com",
+  databaseURL: "https://fighting-game-ff143-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "fighting-game-ff143",
+  storageBucket: "fighting-game-ff143.firebasestorage.app",
+  messagingSenderId: "911715288829",
+  appId: "1:911715288829:web:c1379cc4ad661ffb72e094"
+};
+
+const $ = id => document.getElementById(id);
+const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
+let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false;
+
+// متوسط لون مربع، x وy نسبة من الشاشة
+function sample(x, y) {
+  const W = v.videoWidth, H = v.videoHeight, s = Math.max(innerWidth / W, innerHeight / H);
+  const px = W / 2 + (x - .5) * innerWidth / s, py = H / 2 + (y - .5) * innerHeight / s;
+  cv.width = cv.height = 16;
+  cx.drawImage(v, px - 14, py - 14, 28, 28, 0, 0, 16, 16);
+  const d = cx.getImageData(0, 0, 16, 16).data;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i+1]; b += d[i+2]; }
+  r /= 256 * 255; g /= 256 * 255; b /= 256 * 255;
+  const max = Math.max(r, g, b), c = max - Math.min(r, g, b);
+  let h = !c ? 0 : max === r ? (g - b) / c : max === g ? (b - r) / c + 2 : (r - g) / c + 4;
+  h *= Math.PI / 3;
+  const sat = max ? c / max : 0;
+  return [sat * Math.cos(h), sat * Math.sin(h), max * .5];
+}
+const dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+
+$('go').onclick = async () => {
+  const name = $('name').value.trim(), room = $('room').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const say = t => { $('msg').hidden = false; $('msg').textContent = t; };
+  if (!name || !room) return say('اكتب اسمك وكود الغرفة');
+  try {
+    v.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    await v.play();
+  } catch (e) { return say('الكاميرا مفتحتش. لازم رابط https وتوافق على الإذن.'); }
+  try {
+    if (firebaseConfig) {
+      firebase.initializeApp(firebaseConfig);
+      playersRef = firebase.database().ref('rooms/' + room + '/players');
+      const all = (await playersRef.get()).val() || {};
+      if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
+      me = playersRef.push();
+      playersRef.on('value', s => { players = s.val() || {}; update(); });
+    }
+  } catch (e) { return say('مش قادر أوصل بـ Firebase. راجع البيانات والقواعد.'); }
+  $('join').hidden = true;
+  startPhoto(name);
+};
+
+function startPhoto(name) {
+  front = null;
+  $('game').hidden = true; $('photo').hidden = false;
+  $('tip').textContent = 'خلي صاحبك يصورك من قدام: جسمك جوه المربع، والتيشيرت فوق الخط';
+  $('snap').onclick = () => {
+    const shot = [sample(.5, .34), sample(.5, .6)];
+    if (!front) { front = shot; $('tip').textContent = 'دلوقتي لف، وخليه يصورك من ورا'; return; }
+    const clash = Object.entries(players).some(([id, p]) => id !== me?.key &&
+      [p.front, p.back].some(o => dist(o[0], front[0]) < .2 || dist(o[0], shot[0]) < .2));
+    if (clash) alert('تنبيه: لون التيشيرت قريب من لاعب تاني. الأفضل حد فيكم يغير.');
+    hp = 100; ammo = 10;
+    if (me) {
+      me.set({name, hp, front, back: shot, by: ''});
+      me.onDisconnect().remove();
+    }
+    $('photo').hidden = true; $('game').hidden = false;
+    $('again').onclick = () => startPhoto(name);
+    update();
+  };
+}
+
+function update() {
+  const mine = me && players[me.key];
+  if (mine) {
+    if (mine.hp < hp) {
+      $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 250);
+      navigator.vibrate?.(300);
+      $('log').textContent = mine.by + ' ضربك';
+    }
+    hp = mine.hp;
+  }
+  const n = Object.keys(players).length;
+  $('hud').textContent = `الدم ${hp}  |  الطلقات ${ammo}` + (me ? `  |  اللاعيبة ${n}` : '  |  وضع تجربة');
+  $('fire').textContent = hp <= 0 ? 'خرجت من الجيم' : ammo ? 'اضرب' : 'عمّر';
+}
+
+$('fire').onclick = () => {
+  if (hp <= 0 || busy) return;
+  if (!ammo) {
+    busy = true; $('log').textContent = 'بيعمّر...';
+    setTimeout(() => { ammo = 10; busy = false; $('log').textContent = 'جاهز'; update(); }, 1500);
+    return;
+  }
+  ammo--;
+  const aim = sample(.5, .5);
+  // في وضع التجربة الهدف هو الصورة اللي اتاخدت
+  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && p.hp > 0)
+                    : [['test', {name:'الهدف', front, back:front}]];
+  const scores = others.map(([id, p]) => ({id, name: p.name,
+    d: Math.min(...[...p.front, ...p.back].map(c => dist(c, aim)))})).sort((a, b) => a.d - b.d);
+  const best = scores[0];
+  if (!best || best.d > .25) $('log').textContent = 'مجتش';
+  else if (scores[1] && scores[1].d - best.d < .08) $('log').textContent = 'مش واضح مين، قرّب شوية';
+  else {
+    $('log').textContent = 'أصبت ' + best.name;
+    if (me) {
+      const by = players[me.key].name;
+      playersRef.child(best.id).transaction(p => p && {...p, hp: Math.max(0, p.hp - 20), by});
+    }
+  }
+  update();
+};
+</script>
+</body>
+</html>
