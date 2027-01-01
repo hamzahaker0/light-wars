@@ -30,6 +30,7 @@ button:disabled{opacity:.5}
 #fire{width:120px;height:120px;border-radius:50%;background:var(--r);color:#fff;font-size:22px;border:5px solid #fff}
 #again{background:#0b1330aa;color:#fff;font-size:13px;padding:8px;width:auto;box-shadow:none}
 #flash{position:fixed;top:0;right:0;bottom:0;left:0;background:red;opacity:0;pointer-events:none;transition:opacity .2s}
+#help{position:fixed;z-index:5;top:90px;left:50%;transform:translateX(-50%);width:90%;background:var(--c)}
 </style>
 </head>
 <body>
@@ -38,8 +39,9 @@ button:disabled{opacity:.5}
 <div id="join" class="screen">
   <h1>حرب الألوان</h1>
   <input id="name" placeholder="اسمك" maxlength="12">
-  <input id="room" placeholder="كود الغرفة (أي كلمة بالإنجليزي)" maxlength="8">
-  <button id="go">ادخل</button>
+  <button id="create">اعمل غرفة جديدة</button>
+  <input id="room" placeholder="أو اكتب كود غرفة صاحبك" maxlength="8">
+  <button id="go">ادخل الغرفة</button>
   <div id="msg" class="box" hidden></div>
 </div>
 
@@ -47,6 +49,7 @@ button:disabled{opacity:.5}
   <div id="frame"></div>
   <div id="tip" class="box"></div>
   <button id="snap">صوّر</button>
+  <button id="ask">خلي صاحبي يصورني بتليفونه</button>
 </div>
 
 <div id="lobby" class="screen" hidden>
@@ -62,6 +65,7 @@ button:disabled{opacity:.5}
   <button id="fire">اضرب</button>
   <button id="again">ابدأ من جديد (دمي وصورتي)</button>
 </div>
+<button id="help" hidden></button>
 <div id="flash"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -80,7 +84,7 @@ const firebaseConfig = {
 
 const $ = id => document.getElementById(id);
 const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
-let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false, started = false, startedRef, roomCode = '';
+let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false, started = false, startedRef, roomCode = '', reqRef, requests = {};
 
 // متوسط لون مربع، x وy نسبة من الشاشة
 function sample(x, y) {
@@ -100,8 +104,12 @@ function sample(x, y) {
 }
 const dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
 
-$('go').onclick = async () => {
-  const name = $('name').value.trim(), room = $('room').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+$('go').onclick = () => enter(false);
+$('create').onclick = () => enter(true);
+
+async function enter(create) {
+  const name = $('name').value.trim();
+  const room = create ? Math.random().toString(36).slice(2, 6).toUpperCase() : $('room').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const say = t => { $('msg').hidden = false; $('msg').textContent = t; };
   if (!name || !room) return say('اكتب اسمك وكود الغرفة');
   try {
@@ -112,6 +120,9 @@ $('go').onclick = async () => {
     if (firebaseConfig) {
       firebase.initializeApp(firebaseConfig);
       playersRef = firebase.database().ref('rooms/' + room + '/players');
+      const base = firebase.database().ref('rooms/' + room);
+      if (create) await base.child('created').set(true);
+      else if (!(await base.child('created').get()).val()) return say('مفيش غرفة بالكود ده');
       const all = (await playersRef.get()).val() || {};
       if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
       me = playersRef.push();
@@ -119,33 +130,64 @@ $('go').onclick = async () => {
       startedRef = firebase.database().ref('rooms/' + room + '/started');
       if (!Object.keys(all).length) await startedRef.set(false);
       startedRef.on('value', s => { started = !!s.val(); if (started && !$('lobby').hidden) enterGame(); });
+      reqRef = base.child('requests');
+      reqRef.on('value', s => { requests = s.val() || {}; onRequests(name); });
       playersRef.on('value', s => { players = s.val() || {}; update(); });
     }
   } catch (e) { return say('مش قادر أوصل بـ Firebase. راجع البيانات والقواعد.'); }
   $('join').hidden = true;
   startPhoto(name);
-};
+}
 
-function startPhoto(name) {
-  front = null;
-  $('game').hidden = true; $('photo').hidden = false;
-  $('tip').textContent = 'خلي صاحبك يصورك من قدام: جسمك جوه المربع، والتيشيرت فوق الخط';
+// helpKey موجود يبقى أنا بصور واحد تاني
+function startPhoto(name, helpKey) {
+  let first = null;
+  const back = ['photo', 'lobby', 'game'].find(id => !$(id).hidden);
+  $('lobby').hidden = $('game').hidden = true; $('photo').hidden = false;
+  $('ask').hidden = !!helpKey || !me;
+  $('ask').disabled = false; $('ask').textContent = 'خلي صاحبي يصورني بتليفونه';
+  $('ask').onclick = () => {
+    reqRef.child(me.key).set({name});
+    reqRef.child(me.key).onDisconnect().remove();
+    $('ask').disabled = true; $('ask').textContent = 'مستني صاحبك يصورك...';
+  };
+  $('tip').textContent = (helpKey ? 'صوّر ' + name : 'خلي صاحبك يصورك') + ' من قدام: الجسم جوه المربع والتيشيرت فوق الخط';
   $('snap').onclick = () => {
     const shot = [sample(.5, .34), sample(.5, .6)];
-    if (!front) { front = shot; $('tip').textContent = 'دلوقتي لف، وخليه يصورك من ورا'; return; }
-    const clash = Object.entries(players).some(([id, p]) => id !== me?.key &&
-      [p.front, p.back].some(o => dist(o[0], front[0]) < .2 || dist(o[0], shot[0]) < .2));
-    if (clash) alert('تنبيه: لون التيشيرت قريب من لاعب تاني. الأفضل حد فيكم يغير.');
-    hp = 100; ammo = 10;
-    if (me) {
-      me.set({name, hp, front, back: shot, by: ''});
-      me.onDisconnect().remove();
-    }
+    if (!first) { first = shot; $('tip').textContent = 'دلوقتي يلف، وصوّر من ورا'; return; }
+    if (!helpKey) return finish(name, first, shot);
+    // لو الطلب اتلغى منكتبش حاجة
+    if (requests[helpKey]) reqRef.child(helpKey).update({front: first, back: shot});
     $('photo').hidden = true;
-    if (me && !started) $('lobby').hidden = false; else enterGame();
-    $('again').onclick = () => startPhoto(name);
-    update();
+    if (back && back !== 'photo') $(back).hidden = false; else startPhoto(players[me.key]?.name || $('name').value.trim());
   };
+}
+
+function finish(name, first, second) {
+  const clash = Object.entries(players).some(([id, p]) => id !== me?.key &&
+    [p.front, p.back].some(o => dist(o[0], first[0]) < .2 || dist(o[0], second[0]) < .2));
+  if (clash) alert('تنبيه: لون التيشيرت قريب من لاعب تاني. الأفضل حد فيكم يغير.');
+  front = first; hp = 100; ammo = 10;
+  if (me) {
+    reqRef.child(me.key).remove();
+    me.set({name, hp, front: first, back: second, by: ''});
+    me.onDisconnect().remove();
+  }
+  $('photo').hidden = true;
+  if (me && !started) $('lobby').hidden = false; else enterGame();
+  $('again').onclick = () => startPhoto(name);
+  update();
+}
+
+function onRequests(name) {
+  const mine = requests[me.key];
+  if (mine?.front) return finish(name, mine.front, mine.back);
+  const other = Object.entries(requests).find(([id, q]) => id !== me.key && q.name && !q.front);
+  $('help').hidden = !other;
+  if (other) {
+    $('help').textContent = other[1].name + ' عايزك تصوره 📸';
+    $('help').onclick = () => { $('help').hidden = true; startPhoto(other[1].name, other[0]); };
+  }
 }
 
 function enterGame() { $('lobby').hidden = true; $('game').hidden = false; }
