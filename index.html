@@ -38,6 +38,12 @@ button{background:#ffd23f;color:#101c3a;font-weight:700}
   <button id="snap">صوّر</button>
 </div>
 
+<div id="lobby" class="screen" hidden>
+  <h2>أوضة الانتظار</h2>
+  <div id="list" class="box" style="white-space:pre-line"></div>
+  <button id="start">ابدأ الجيم</button>
+</div>
+
 <div id="game" class="screen" hidden>
   <div id="cross"></div>
   <div id="hud" class="box"></div>
@@ -63,7 +69,7 @@ const firebaseConfig = {
 
 const $ = id => document.getElementById(id);
 const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
-let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false;
+let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false, started = false, startedRef, roomCode = '';
 
 // متوسط لون مربع، x وy نسبة من الشاشة
 function sample(x, y) {
@@ -98,6 +104,10 @@ $('go').onclick = async () => {
       const all = (await playersRef.get()).val() || {};
       if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
       me = playersRef.push();
+      roomCode = room;
+      startedRef = firebase.database().ref('rooms/' + room + '/started');
+      if (!Object.keys(all).length) await startedRef.set(false);
+      startedRef.on('value', s => { started = !!s.val(); if (started && !$('lobby').hidden) enterGame(); });
       playersRef.on('value', s => { players = s.val() || {}; update(); });
     }
   } catch (e) { return say('مش قادر أوصل بـ Firebase. راجع البيانات والقواعد.'); }
@@ -120,13 +130,21 @@ function startPhoto(name) {
       me.set({name, hp, front, back: shot, by: ''});
       me.onDisconnect().remove();
     }
-    $('photo').hidden = true; $('game').hidden = false;
+    $('photo').hidden = true;
+    if (me && !started) $('lobby').hidden = false; else enterGame();
     $('again').onclick = () => startPhoto(name);
     update();
   };
 }
 
+function enterGame() { $('lobby').hidden = true; $('game').hidden = false; }
+$('start').onclick = () => startedRef.set(true);
+
 function update() {
+  const names = Object.values(players).map(p => p.name);
+  $('list').textContent = `كود الغرفة: ${roomCode}\n${names.length} من 8\n` + names.join('\n');
+  $('start').disabled = names.length < 2;
+  $('start').textContent = names.length < 2 ? 'مستنيين لاعب تاني...' : 'ابدأ الجيم';
   const mine = me && players[me.key];
   if (mine) {
     if (mine.hp < hp) {
