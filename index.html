@@ -37,6 +37,8 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 #help{top:140px!important}
 #join{justify-content:safe center!important;overflow-y:auto}
 #join>*{flex-shrink:0}
+#game select,#shield{width:auto;padding:8px 16px}
+#game select{color:#000}
 </style>
 </head>
 <body>
@@ -67,6 +69,7 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
   <h2>أوضة الانتظار</h2>
   <div id="list" class="box" style="white-space:pre-line"></div>
   <select id="mins"><option value="1">دقيقة</option><option value="3" selected>3 دقايق</option><option value="5">5 دقايق</option><option value="10">10 دقايق</option></select>
+  <div id="admin" style="width:100%;max-width:340px;display:grid;gap:8px"></div>
   <button id="start">ابدأ الجيم</button>
 </div>
 
@@ -80,6 +83,10 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
   <div id="cross"></div>
   <div id="hud" class="box"></div>
   <div id="log" class="box">وجّه على صاحبك واضرب</div>
+  <div id="feed" class="box" style="white-space:pre-line;font-size:13px" hidden></div>
+  <div id="count" style="position:fixed;top:30%;font-size:96px;font-weight:900"></div>
+  <select id="gun"><option value="pistol">🔫 مسدس</option><option value="sniper">🎯 قناص (30 نقطة)</option></select>
+  <button id="shield">🛡️ درع</button>
   <button id="fire">اضرب</button>
   <button id="again">ابدأ من جديد (صورتي)</button>
 </div>
@@ -104,7 +111,7 @@ firebase.initializeApp(firebaseConfig);
 const hash = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('');
 const $ = id => document.getElementById(id);
 const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
-let players = {}, me = null, playersRef, front = null, hits = 0, ammo = 10, busy = false, game = null, gameRef, offset = 0, roomCode = '', reqRef, requests = {};
+let players = {}, me = null, playersRef, front = null, hits = 0, ammo = 10, busy = false, game = null, gameRef, offset = 0, roomCode = '', base, feed = [], shieldAt = 0, adminSig = '', host = '', locked = false, reqRef, requests = {};
 
 // متوسط لون مربع، x وy نسبة من الشاشة
 function sample(x, y) {
@@ -139,7 +146,7 @@ async function enter(create) {
   try {
     if (firebaseConfig) {
       playersRef = firebase.database().ref('rooms/' + room + '/players');
-      const base = firebase.database().ref('rooms/' + room);
+      base = firebase.database().ref('rooms/' + room);
       const key = $('pass').value ? await hash(room + $('pass').value) : '';
       if (create) await base.update({created: true, pass: key});
       else {
@@ -148,9 +155,16 @@ async function enter(create) {
         if (saved && saved !== key) return say($('pass').value ? 'الباسورد غلط' : 'الغرفة دي بباسورد، اكتبه ودوس ادخل');
       }
       const all = (await playersRef.get()).val() || {};
+      if (!create && Object.keys(all).length && (await base.child('locked').get()).val()) return say('صاحب الغرفة قافلها');
       if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
       me = playersRef.push();
       roomCode = room;
+      if (create) await base.update({host: me.key, locked: false, kicked: null, feed: null});
+      else if (!Object.keys(all).length) await base.update({locked: false});
+      base.child('host').on('value', s => host = s.val());
+      base.child('locked').on('value', s => locked = !!s.val());
+      base.child('kicked/' + me.key).on('value', s => { if (s.val()) { alert('صاحب الغرفة خرّجك'); location.reload(); } });
+      base.child('feed').on('value', s => { if (s.val()) feed = [s.val().text, ...feed].slice(0, 3); else feed = []; });
       gameRef = base.child('game');
       if (!Object.keys(all).length) await gameRef.set(null);
       gameRef.on('value', s => { game = s.val(); update(); });
@@ -211,7 +225,7 @@ function finish(name, first, second) {
   const clash = Object.entries(players).some(([id, p]) => id !== me?.key &&
     [p.front, p.back].some(o => dist(o[0], first[0]) < .2 || dist(o[0], second[0]) < .2));
   if (clash) alert('تنبيه: لون التيشيرت قريب من لاعب تاني. الأفضل حد فيكم يغير.');
-  front = first; ammo = 10;
+  front = first; ammo = fullAmmo();
   if (me) {
     reqRef.child(me.key).remove();
     const old = players[me.key] || {};
@@ -249,8 +263,32 @@ $('start').onclick = async () => {
   const reset = {};
   Object.keys(players).forEach(id => reset[id + '/score'] = 0);
   await playersRef.update(reset);
-  gameRef.set({end: now() + $('mins').value * 60000});
+  await base.child('feed').remove();
+  const start = now() + 3000;
+  gameRef.set({start, end: start + $('mins').value * 60000});
 };
+$('shield').onclick = () => {
+  if (!me || now() < shieldAt || !(game && now() >= game.start && now() < game.end)) return;
+  shieldAt = now() + 60000;
+  playersRef.child(me.key + '/safe').set(now() + 5000);
+  beep(300, .4, 'sine');
+};
+const SNIPER = () => $('gun').value === 'sniper';
+const fullAmmo = () => SNIPER() ? 1 : 10;
+$('gun').onchange = () => { ammo = 0; update(); };
+
+function drawAdmin() {
+  const show = me && host === me.key;
+  const sig = show ? JSON.stringify([locked, Object.entries(players).map(([id, p]) => [id, p.name])]) : '';
+  if (sig === adminSig) return;
+  adminSig = sig; $('admin').textContent = '';
+  if (!show) return;
+  const add = (text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; $('admin').append(b); };
+  add(locked ? '🔒 الغرفة مقفولة (دوس تفتحها)' : '🔓 اقفل الغرفة', () => base.child('locked').set(!locked));
+  Object.entries(players).forEach(([id, p]) => {
+    if (id !== me.key) add('طرد ' + p.name, () => { base.child('kicked/' + id).set(true); playersRef.child(id).remove(); });
+  });
+}
 $('replay').onclick = () => gameRef.set(null);
 
 function update() {
@@ -261,7 +299,14 @@ function update() {
   $('info').textContent = $('list').textContent = info;
   $('start').disabled = names.length < 2;
   $('start').textContent = names.length < 2 ? 'مستنيين لاعب تاني...' : 'ابدأ الجيم';
-  const left = game ? Math.max(0, Math.ceil((game.end - now()) / 1000)) : 0;
+  drawAdmin();
+  const left = game ? Math.max(0, Math.ceil((game.end - Math.max(now(), game.start)) / 1000)) : 0;
+  const wait = game ? Math.ceil((game.start - now()) / 1000) : 0;
+  $('count').textContent = wait > 0 ? wait : '';
+  $('v').style.transform = !$('game').hidden && SNIPER() ? 'scale(2)' : '';
+  $('feed').hidden = !feed.length; $('feed').textContent = feed.join('\n');
+  const cool = Math.ceil((shieldAt - now()) / 1000);
+  $('shield').textContent = cool > 0 ? `🛡️ ${cool}` : '🛡️ درع';
   if (mine && $('photo').hidden) {
     $('lobby').hidden = !!game;
     $('game').hidden = !left;
@@ -284,10 +329,10 @@ function update() {
 setInterval(() => { if ($('join').hidden) update(); }, 500);
 
 $('fire').onclick = async () => {
-  if (busy || (me && !(game && game.end > now()))) return;
+  if (busy || (me && !(game && now() >= game.start && now() < game.end))) return;
   if (!ammo) {
     busy = true; beep(500, .3, 'triangle'); $('log').textContent = 'بيعمّر...';
-    setTimeout(() => { ammo = 10; busy = false; $('log').textContent = 'جاهز'; update(); }, 1500);
+    setTimeout(() => { ammo = fullAmmo(); busy = false; $('log').textContent = 'جاهز'; update(); }, SNIPER() ? 2000 : 1500);
     return;
   }
   ammo--; beep(900, .15);
@@ -304,6 +349,9 @@ $('fire').onclick = async () => {
     $('log').textContent = 'أصبت ' + best.name;
     if (me) {
       const by = players[me.key].name, t = now();
+      const top = Math.max(...Object.values(players).map(p => p.score || 0));
+      const king = top > 0 && players[best.id].score === top;
+      const points = (SNIPER() ? 30 : 10) * (king ? 2 : 1);
       update();
       const res = await playersRef.child(best.id).transaction(p => {
         if (!p) return p;
@@ -311,7 +359,8 @@ $('fire').onclick = async () => {
         return {...p, safe: t + 3000, hits: (p.hits || 0) + 1, by};
       });
       if (res.committed) {
-        playersRef.child(me.key + '/score').transaction(n => (n || 0) + 10);
+        playersRef.child(me.key + '/score').transaction(n => (n || 0) + points);
+        base.child('feed').set({t, text: `${by} ضرب ${best.name}${king ? ' 👑' : ''} +${points}`});
         beep(1500, .2, 'sine');
       } else $('log').textContent = best.name + ' لسه محمي';
     }
