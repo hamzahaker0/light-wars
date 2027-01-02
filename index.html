@@ -53,6 +53,8 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
 .party{position:fixed;top:-40px;font-size:30px;pointer-events:none;animation:fall 3s linear forwards}
 @keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
+.drone{position:fixed;font-size:48px;transform:translate(-50%,-50%);transition:left 1s linear,top 1s linear}
+#up{width:auto;padding:8px 16px}
 </style>
 </head>
 <body>
@@ -66,6 +68,7 @@ body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
   <select id="team"><option value="">من غير فرق</option><option value="أحمر">الفريق الأحمر</option><option value="أزرق">الفريق الأزرق</option></select>
   <input id="room" placeholder="أو اكتب كود غرفة صاحبك" maxlength="8">
   <button id="go">ادخل الغرفة</button>
+  <button id="drones">🛸 تدريب ضد درونز</button>
   <button id="find">دور على جيمات</button>
   <div id="found" style="width:100%;max-width:340px;display:grid;gap:10px"></div>
   <div id="msg" class="box" hidden></div>
@@ -84,6 +87,7 @@ body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
   <div id="list" class="box" style="white-space:pre-line"></div>
   <select id="mins"><option value="1">دقيقة</option><option value="3" selected>3 دقايق</option><option value="5">5 دقايق</option><option value="10">10 دقايق</option></select>
   <div id="admin" style="width:100%;max-width:340px;display:grid;gap:8px"></div>
+  <select id="mode"><option value="any">مفتوح (لحد 8)</option><option value="ffa4">الكل ضد الكل (4)</option><option value="3v3">فريقين 3 ضد 3</option></select>
   <button id="start">ابدأ الجيم</button>
 </div>
 
@@ -99,7 +103,9 @@ body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
   <div id="log" class="box">وجّه على صاحبك واضرب</div>
   <div id="feed" class="box" style="white-space:pre-line;font-size:13px" hidden></div>
   <div id="count" style="position:fixed;top:30%;font-size:96px;font-weight:900"></div>
-  <select id="gun"><option value="pistol">🔫 مسدس</option><option value="sniper">🎯 قناص (30 نقطة)</option></select>
+  <select id="gun"></select>
+  <button id="up"></button>
+  <label><input id="ai" type="checkbox" style="width:auto"> تأكد إنه شخص</label>
   <button id="zoom">🔍 1x</button>
   <button id="gift" hidden>🎁 خد الهدية</button>
   <button id="freeze">❄️ تجميد</button>
@@ -108,6 +114,7 @@ body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
   <button id="again">ابدأ من جديد (صورتي)</button>
 </div>
 <button id="help" hidden></button>
+<div id="solo" class="screen" hidden><div id="sky"></div><div id="aim" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font-size:50px">⌖</div><div id="sinfo" class="box"></div><button id="sfire">اضرب</button><button id="sexit">خروج</button></div>
 <div id="laser"></div>
 <div id="flash"></div>
 
@@ -280,12 +287,16 @@ function beep(freq, sec, type = 'square') {
   o.connect(g).connect(audio.destination); o.start(t); o.stop(t + sec);
 }
 $('start').onclick = async () => {
+  const m = $('mode').value, list = Object.values(players), count = t => list.filter(p => p.team === t).length;
+  if (m === 'ffa4' && list.length > 4) return alert('الوضع ده لحد 4 لاعيبة');
+  if (m === '3v3' && !(count('أحمر') >= 1 && count('أحمر') <= 3 && count('أزرق') >= 1 && count('أزرق') <= 3 && count('أحمر') + count('أزرق') === list.length))
+    return alert('كل واحد لازم يختار فريق، ولحد 3 في الفريق');
   const reset = {};
   Object.keys(players).forEach(id => reset[id + '/score'] = 0);
   await playersRef.update(reset);
   await base.child('feed').remove();
   const start = now() + 3000;
-  gameRef.set({start, end: start + $('mins').value * 60000});
+  gameRef.set({mode: m, start, end: start + $('mins').value * 60000});
 };
 $('shield').onclick = () => {
   if (!me || now() < shieldAt || !(game && now() >= game.start && now() < game.end)) return;
@@ -342,9 +353,68 @@ function extras(left, mine) {
     }
   }
 }
-const SNIPER = () => $('gun').value === 'sniper';
-const fullAmmo = () => SNIPER() ? 1 : 10;
-$('gun').onchange = () => { ammo = 0; update(); };
+// الاسم، الطلقات، التعمير، النقط، أقل تكبير
+const GUNS = [];
+[['مسدس',10,1500,10,1,6],['رشاش',25,2200,6,1,5],['بندقية',18,1900,10,1,5],['خرطوش',5,2000,18,1,4],['قناص',1,2000,30,2,3]]
+  .forEach(([n, a, t, p, z, count]) => { for (let i = 0; i < count; i++) GUNS.push([`${n} ${i + 1}`, a + i * Math.ceil(a / 8), t + i * 100, p + i, z]); });
+GUNS.forEach((g, i) => $('gun').add(new Option('🔫 ' + g[0], i)));
+const store = (k, v) => { try { if (v === undefined) return +localStorage.getItem(k) || 0; localStorage.setItem(k, v); } catch (e) { return 0; } };
+const level = () => store('lv' + $('gun').value);
+const gun = () => GUNS[+$('gun').value];
+const fullAmmo = () => gun()[1] + level() * 2;
+const reloadTime = () => gun()[2] * (1 - level() * .15);
+function drawUp() {
+  const l = level(), cost = 100 * (l + 1);
+  $('up').textContent = l >= 3 ? 'السلاح متطور للآخر' : `⬆️ طوّر (${cost}) | معاك ${store('coins')}`;
+}
+$('up').onclick = () => {
+  const l = level(), cost = 100 * (l + 1);
+  if (l >= 3 || store('coins') < cost) return;
+  store('coins', store('coins') - cost); store('lv' + $('gun').value, l + 1); drawUp();
+};
+drawUp();
+
+let model = null, loading = false;
+const load = src => new Promise((ok, no) => { const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = no; document.head.append(e); });
+$('ai').onchange = async () => {
+  if (!$('ai').checked || model || loading) return;
+  loading = true; $('log').textContent = 'بحمّل كاشف الأشخاص...';
+  try {
+    await load('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    await load('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+    model = await cocoSsd.load({base: 'lite_mobilenet_v2'}); $('log').textContent = 'الكاشف جاهز';
+  } catch (e) { $('ai').checked = false; $('log').textContent = 'الكاشف مشتغلش على التليفون ده'; }
+  loading = false;
+};
+async function personAtCenter() {
+  const x = v.videoWidth / 2, y = v.videoHeight / 2;
+  return (await model.detect(v)).some(({class: c, bbox: [l, t, w, h]}) => c === 'person' && x >= l && x <= l + w && y >= t && y <= t + h);
+}
+
+let soloTimer, kills = 0, end = 0;
+function spawn() {
+  const d = document.createElement('div'); d.className = 'drone'; d.textContent = '🛸';
+  d.style.left = 10 + Math.random() * 80 + '%'; d.style.top = 20 + Math.random() * 55 + '%'; $('sky').append(d);
+}
+$('drones').onclick = async () => {
+  try { v.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}); await v.play(); }
+  catch (e) { $('msg').hidden = false; $('msg').textContent = 'الكاميرا مفتحتش'; return; }
+  $('join').hidden = true; $('solo').hidden = false; kills = 0; end = Date.now() + 60000;
+  $('sky').textContent = ''; spawn(); spawn(); spawn();
+  soloTimer = setInterval(() => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    $('sinfo').textContent = left ? `⏱ ${left}  |  🛸 ${kills}` : `خلص! وقّعت ${kills} درون`;
+    if (!left) $('sky').textContent = '';
+    [...$('sky').children].forEach(d => { d.style.left = 10 + Math.random() * 80 + '%'; d.style.top = 20 + Math.random() * 55 + '%'; });
+  }, 1000);
+};
+$('sfire').onclick = () => {
+  beep(900, .15);
+  const hit = [...$('sky').children].find(d => { const b = d.getBoundingClientRect(); return Math.hypot(b.x + b.width / 2 - innerWidth / 2, b.y + b.height / 2 - innerHeight / 2) < 50; });
+  if (hit) { hit.remove(); kills++; store('coins', store('coins') + 5); drawUp(); spawn(); beep(1500, .2, 'sine'); }
+};
+$('sexit').onclick = () => { clearInterval(soloTimer); $('solo').hidden = true; $('join').hidden = false; };
+$('gun').onchange = () => { ammo = 0; drawUp(); update(); };
 
 function drawAdmin() {
   const show = me && host === me.key;
@@ -372,7 +442,7 @@ function update() {
   const left = game ? Math.max(0, Math.ceil((game.end - Math.max(now(), game.start)) / 1000)) : 0;
   const wait = game ? Math.ceil((game.start - now()) / 1000) : 0;
   $('count').textContent = wait > 0 ? wait : '';
-  const z = SNIPER() ? Math.max(zoom, 2) : zoom;
+  const z = Math.max(zoom, gun()[4]);
   $('v').style.transform = !$('game').hidden ? `scale(${z})` : '';
   $('zoom').textContent = `🔍 ${z}x`;
   $('feed').hidden = !feed.length; $('feed').textContent = feed.join('\n');
@@ -404,14 +474,18 @@ $('fire').onclick = async () => {
   if (busy || (me && (!running() || frozen()))) return;
   if (!ammo) {
     busy = true; beep(500, .3, 'triangle'); $('log').textContent = 'بيعمّر...';
-    setTimeout(() => { ammo = fullAmmo(); busy = false; $('log').textContent = 'جاهز'; update(); }, SNIPER() ? 2000 : 1500);
+    setTimeout(() => { ammo = fullAmmo(); busy = false; $('log').textContent = 'جاهز'; update(); }, reloadTime());
     return;
+  }
+  if ($('ai').checked && model) {
+    busy = true; const ok = await personAtCenter(); busy = false;
+    if (!ok) { ammo--; streak = 0; $('log').textContent = 'مفيش شخص في التنشين'; update(); return; }
   }
   ammo--; beep(900, .15);
   $('laser').classList.add('on'); setTimeout(() => $('laser').classList.remove('on'), 120);
   const aim = sample(.5, .5);
   // في وضع التجربة الهدف هو الصورة اللي اتاخدت
-  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && !(p.team && p.team === players[me.key].team))
+  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && !(game.mode !== 'ffa4' && p.team && p.team === players[me.key].team))
                     : [['test', {name:'الهدف', front, back:front}]];
   const scores = others.map(([id, p]) => ({id, name: p.name,
     d: Math.min(...[...p.front, ...p.back].map(c => dist(c, aim)))})).sort((a, b) => a.d - b.d);
@@ -425,7 +499,7 @@ $('fire').onclick = async () => {
       const by = players[me.key].name, t = now();
       const top = Math.max(...Object.values(players).map(p => p.score || 0));
       const king = top > 0 && players[best.id].score === top;
-      const points = (SNIPER() ? 30 : 10) * (king ? 2 : 1) * (streak >= 2 ? 2 : 1);
+      const points = gun()[3] * (king ? 2 : 1) * (streak >= 2 ? 2 : 1);
       update();
       const res = await playersRef.child(best.id).transaction(p => {
         if (!p) return p;
@@ -435,6 +509,7 @@ $('fire').onclick = async () => {
       if (res.committed) {
         streak++;
         playersRef.child(me.key + '/score').transaction(n => (n || 0) + points);
+        store('coins', store('coins') + points); drawUp();
         base.child('feed').set({t, text: `${by} ضرب ${best.name}${king ? ' 👑' : ''} +${points}`});
         beep(1500, .2, 'sine');
         $('cross').classList.add('hit'); setTimeout(() => $('cross').classList.remove('hit'), 500);
