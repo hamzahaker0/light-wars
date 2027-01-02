@@ -31,6 +31,10 @@ button:disabled{opacity:.5}
 #again{background:#0b1330aa;color:#fff;font-size:13px;padding:8px;width:auto;box-shadow:none}
 #flash{position:fixed;top:0;right:0;bottom:0;left:0;background:red;opacity:0;pointer-events:none;transition:opacity .2s}
 #help{position:fixed;z-index:5;top:90px;left:50%;transform:translateX(-50%);width:90%;background:var(--c)}
+#join,#lobby,#results{justify-content:center;background:radial-gradient(circle at 50% 20%,#27408f,var(--ink) 70%)}
+select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
+#info{position:fixed;top:12px;white-space:pre-line}
+#help{top:140px!important}
 </style>
 </head>
 <body>
@@ -46,6 +50,7 @@ button:disabled{opacity:.5}
 </div>
 
 <div id="photo" class="screen" hidden>
+  <div id="info" class="box"></div>
   <div id="frame"></div>
   <div id="tip" class="box"></div>
   <button id="snap">صوّر</button>
@@ -55,7 +60,14 @@ button:disabled{opacity:.5}
 <div id="lobby" class="screen" hidden>
   <h2>أوضة الانتظار</h2>
   <div id="list" class="box" style="white-space:pre-line"></div>
+  <select id="mins"><option value="1">دقيقة</option><option value="3" selected>3 دقايق</option><option value="5">5 دقايق</option><option value="10">10 دقايق</option></select>
   <button id="start">ابدأ الجيم</button>
+</div>
+
+<div id="results" class="screen" hidden>
+  <h2>خلص الوقت 🏆</h2>
+  <div id="rank" class="box" style="white-space:pre-line;font-size:22px"></div>
+  <button id="replay">العبوا تاني</button>
 </div>
 
 <div id="game" class="screen" hidden>
@@ -63,7 +75,7 @@ button:disabled{opacity:.5}
   <div id="hud" class="box"></div>
   <div id="log" class="box">وجّه على صاحبك واضرب</div>
   <button id="fire">اضرب</button>
-  <button id="again">ابدأ من جديد (دمي وصورتي)</button>
+  <button id="again">ابدأ من جديد (صورتي)</button>
 </div>
 <button id="help" hidden></button>
 <div id="flash"></div>
@@ -84,7 +96,7 @@ const firebaseConfig = {
 
 const $ = id => document.getElementById(id);
 const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
-let players = {}, me = null, playersRef, front = null, hp = 100, ammo = 10, busy = false, started = false, startedRef, roomCode = '', reqRef, requests = {};
+let players = {}, me = null, playersRef, front = null, hits = 0, ammo = 10, busy = false, game = null, gameRef, offset = 0, roomCode = '', reqRef, requests = {};
 
 // متوسط لون مربع، x وy نسبة من الشاشة
 function sample(x, y) {
@@ -127,9 +139,10 @@ async function enter(create) {
       if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
       me = playersRef.push();
       roomCode = room;
-      startedRef = firebase.database().ref('rooms/' + room + '/started');
-      if (!Object.keys(all).length) await startedRef.set(false);
-      startedRef.on('value', s => { started = !!s.val(); if (started && !$('lobby').hidden) enterGame(); });
+      gameRef = base.child('game');
+      if (!Object.keys(all).length) await gameRef.set(null);
+      gameRef.on('value', s => { game = s.val(); update(); });
+      firebase.database().ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
       reqRef = base.child('requests');
       reqRef.on('value', s => { requests = s.val() || {}; onRequests(name); });
       playersRef.on('value', s => { players = s.val() || {}; update(); });
@@ -142,8 +155,7 @@ async function enter(create) {
 // helpKey موجود يبقى أنا بصور واحد تاني
 function startPhoto(name, helpKey) {
   let first = null;
-  const back = ['photo', 'lobby', 'game'].find(id => !$(id).hidden);
-  $('lobby').hidden = $('game').hidden = true; $('photo').hidden = false;
+  $('lobby').hidden = $('game').hidden = $('results').hidden = true; $('photo').hidden = false;
   $('ask').hidden = !!helpKey || !me;
   $('ask').disabled = false; $('ask').textContent = 'خلي صاحبي يصورني بتليفونه';
   $('ask').onclick = () => {
@@ -159,7 +171,7 @@ function startPhoto(name, helpKey) {
     // لو الطلب اتلغى منكتبش حاجة
     if (requests[helpKey]) reqRef.child(helpKey).update({front: first, back: shot});
     $('photo').hidden = true;
-    if (back && back !== 'photo') $(back).hidden = false; else startPhoto(players[me.key]?.name || $('name').value.trim());
+    if (players[me.key]) update(); else startPhoto($('name').value.trim());
   };
 }
 
@@ -167,14 +179,15 @@ function finish(name, first, second) {
   const clash = Object.entries(players).some(([id, p]) => id !== me?.key &&
     [p.front, p.back].some(o => dist(o[0], first[0]) < .2 || dist(o[0], second[0]) < .2));
   if (clash) alert('تنبيه: لون التيشيرت قريب من لاعب تاني. الأفضل حد فيكم يغير.');
-  front = first; hp = 100; ammo = 10;
+  front = first; ammo = 10;
   if (me) {
     reqRef.child(me.key).remove();
-    me.set({name, hp, front: first, back: second, by: ''});
+    const old = players[me.key] || {};
+    me.set({name, score: old.score || 0, hits, front: first, back: second, by: ''});
     me.onDisconnect().remove();
   }
   $('photo').hidden = true;
-  if (me && !started) $('lobby').hidden = false; else enterGame();
+  if (!me) $('game').hidden = false;
   $('again').onclick = () => startPhoto(name);
   update();
 }
@@ -190,30 +203,45 @@ function onRequests(name) {
   }
 }
 
-function enterGame() { $('lobby').hidden = true; $('game').hidden = false; }
-$('start').onclick = () => startedRef.set(true);
+const now = () => Date.now() + offset;
+$('start').onclick = async () => {
+  const reset = {};
+  Object.keys(players).forEach(id => reset[id + '/score'] = 0);
+  await playersRef.update(reset);
+  gameRef.set({end: now() + $('mins').value * 60000});
+};
+$('replay').onclick = () => gameRef.set(null);
 
 function update() {
-  const names = Object.values(players).map(p => p.name);
-  $('list').textContent = `كود الغرفة: ${roomCode}\n${names.length} من 8\n` + names.join('\n');
+  const all = Object.values(players), mine = me && players[me.key];
+  const names = all.map(p => p.name);
+  const info = `كود الغرفة: ${roomCode}\nاللاعيبة ${names.length} من 8` + (names.length ? '\n' + names.join('، ') : '');
+  $('info').hidden = !me;
+  $('info').textContent = $('list').textContent = info;
   $('start').disabled = names.length < 2;
   $('start').textContent = names.length < 2 ? 'مستنيين لاعب تاني...' : 'ابدأ الجيم';
-  const mine = me && players[me.key];
-  if (mine) {
-    if (mine.hp < hp) {
-      $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 250);
-      navigator.vibrate?.(300);
-      $('log').textContent = mine.by + ' ضربك';
-    }
-    hp = mine.hp;
+  const left = game ? Math.max(0, Math.ceil((game.end - now()) / 1000)) : 0;
+  if (mine && $('photo').hidden) {
+    $('lobby').hidden = !!game;
+    $('game').hidden = !left;
+    $('results').hidden = !game || !!left;
   }
-  const n = Object.keys(players).length;
-  $('hud').textContent = `الدم ${hp}  |  الطلقات ${ammo}` + (me ? `  |  اللاعيبة ${n}` : '  |  وضع تجربة');
-  $('fire').textContent = hp <= 0 ? 'خرجت من الجيم' : ammo ? 'اضرب' : 'عمّر';
+  if (mine && mine.hits > hits) {
+    $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 250);
+    navigator.vibrate?.(300);
+    $('log').textContent = mine.by + ' ضربك';
+  }
+  if (mine) hits = mine.hits;
+  $('rank').textContent = [...all].sort((a, b) => b.score - a.score)
+    .map((p, i) => `${i + 1}. ${p.name}: ${p.score} نقطة`).join('\n');
+  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  $('hud').textContent = me ? `⏱ ${time}  |  النقط ${mine?.score || 0}  |  الطلقات ${ammo}` : `وضع تجربة  |  الطلقات ${ammo}`;
+  $('fire').textContent = ammo ? 'اضرب' : 'عمّر';
 }
+setInterval(() => { if ($('join').hidden) update(); }, 500);
 
 $('fire').onclick = () => {
-  if (hp <= 0 || busy) return;
+  if (busy || (me && !(game && game.end > now()))) return;
   if (!ammo) {
     busy = true; $('log').textContent = 'بيعمّر...';
     setTimeout(() => { ammo = 10; busy = false; $('log').textContent = 'جاهز'; update(); }, 1500);
@@ -222,7 +250,7 @@ $('fire').onclick = () => {
   ammo--;
   const aim = sample(.5, .5);
   // في وضع التجربة الهدف هو الصورة اللي اتاخدت
-  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && p.hp > 0)
+  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key)
                     : [['test', {name:'الهدف', front, back:front}]];
   const scores = others.map(([id, p]) => ({id, name: p.name,
     d: Math.min(...[...p.front, ...p.back].map(c => dist(c, aim)))})).sort((a, b) => a.d - b.d);
@@ -233,7 +261,8 @@ $('fire').onclick = () => {
     $('log').textContent = 'أصبت ' + best.name;
     if (me) {
       const by = players[me.key].name;
-      playersRef.child(best.id).transaction(p => p && {...p, hp: Math.max(0, p.hp - 20), by});
+      playersRef.child(me.key + '/score').transaction(n => (n || 0) + 10);
+      playersRef.child(best.id).transaction(p => p && {...p, hits: (p.hits || 0) + 1, by});
     }
   }
   update();
