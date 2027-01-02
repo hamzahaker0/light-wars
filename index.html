@@ -46,6 +46,13 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 #count:not(:empty){animation:spin 1s ease-out infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes boom{50%{transform:rotate(360deg) scale(2);border-color:var(--r)}100%{transform:rotate(720deg)}}
+#freeze,#gift{width:auto;padding:8px 16px}
+#gift{position:fixed;top:38%;animation:spin 1.5s linear infinite}
+#laser{position:fixed;left:calc(50% - 3px);top:50%;bottom:0;width:6px;border-radius:3px;background:var(--c);box-shadow:0 0 18px 4px var(--c);opacity:0;pointer-events:none}
+#laser.on{opacity:1}
+body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
+.party{position:fixed;top:-40px;font-size:30px;pointer-events:none;animation:fall 3s linear forwards}
+@keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
 </style>
 </head>
 <body>
@@ -94,11 +101,14 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
   <div id="count" style="position:fixed;top:30%;font-size:96px;font-weight:900"></div>
   <select id="gun"><option value="pistol">🔫 مسدس</option><option value="sniper">🎯 قناص (30 نقطة)</option></select>
   <button id="zoom">🔍 1x</button>
+  <button id="gift" hidden>🎁 خد الهدية</button>
+  <button id="freeze">❄️ تجميد</button>
   <button id="shield">🛡️ درع</button>
   <button id="fire">اضرب</button>
   <button id="again">ابدأ من جديد (صورتي)</button>
 </div>
 <button id="help" hidden></button>
+<div id="laser"></div>
 <div id="flash"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -173,6 +183,8 @@ async function enter(create) {
       base.child('locked').on('value', s => locked = !!s.val());
       base.child('kicked/' + me.key).on('value', s => { if (s.val()) { alert('صاحب الغرفة خرّجك'); location.reload(); } });
       base.child('feed').on('value', s => { if (s.val()) feed = [s.val().text, ...feed].slice(0, 3); else feed = []; });
+      base.child('freeze').on('value', s => freeze = s.val());
+      base.child('gift').on('value', s => taken = s.val());
       gameRef = base.child('game');
       if (!Object.keys(all).length) await gameRef.set(null);
       gameRef.on('value', s => { game = s.val(); update(); });
@@ -283,6 +295,53 @@ $('shield').onclick = () => {
 };
 let zoom = 1;
 $('zoom').onclick = () => { zoom = zoom % 3 + 1; update(); };
+let streak = 0, round = 0, frozeUsed = false, said10 = false, wasFirst = false, partied = false, giftKey = '', taken = '', freeze = null;
+function say(text) {
+  if (!window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'ar'; speechSynthesis.speak(u);
+}
+const running = () => game && now() >= game.start && now() < game.end;
+const frozen = () => freeze && freeze.until > now() && freeze.by !== me?.key && !(freeze.team && freeze.team === players[me?.key]?.team);
+$('freeze').onclick = () => {
+  if (!me || frozeUsed || !running()) return;
+  frozeUsed = true;
+  base.child('freeze').set({by: me.key, team: players[me.key].team || '', until: now() + 3000});
+  update();
+};
+$('gift').onclick = async () => {
+  const key = giftKey; $('gift').hidden = true;
+  const res = await base.child('gift').transaction(v => v === key ? undefined : key);
+  if (!res.committed || !running()) return;
+  if (Math.random() < .5) { playersRef.child(me.key + '/score').transaction(n => (n || 0) + 20); $('log').textContent = '🎁 +20 نقطة'; }
+  else { ammo = 30; $('log').textContent = '🎁 30 طلقة'; }
+  beep(1200, .4, 'sine'); update();
+};
+function extras(left, mine) {
+  if (game && game.start !== round) { round = game.start; streak = 0; ammo = fullAmmo(); frozeUsed = said10 = wasFirst = partied = false; }
+  const on = !!(me && running());
+  const k = on ? Math.floor((now() - game.start) / 30000) : 0;
+  giftKey = on ? game.start + ':' + k : '';
+  $('gift').hidden = !(k >= 1 && (now() - game.start) % 30000 < 6000 && taken !== giftKey);
+  $('freeze').disabled = frozeUsed;
+  document.body.classList.toggle('fire', on && streak >= 3);
+  if (on && frozen()) $('log').textContent = '❄️ متجمد!';
+  if (on && left <= 10 && !said10) { said10 = true; say('آخر عشر ثواني'); }
+  const first = on && mine?.score > 0 && Object.entries(players).every(([id, p]) => id === me.key || p.score < mine.score);
+  if (first && !wasFirst) say('إنت في المركز الأول');
+  wasFirst = first;
+  if (game && mine && !left && !partied) {
+    partied = true;
+    if (mine.score > 0 && Object.values(players).every(p => p.score <= mine.score)) {
+      say('مبروك، إنت الفايز');
+      for (let i = 0; i < 30; i++) {
+        const e = document.createElement('div');
+        e.className = 'party'; e.textContent = ['🎉', '⭐', '🏆'][i % 3];
+        e.style.left = Math.random() * 95 + '%'; e.style.animationDelay = Math.random() + 's';
+        document.body.append(e); setTimeout(() => e.remove(), 4500);
+      }
+    }
+  }
+}
 const SNIPER = () => $('gun').value === 'sniper';
 const fullAmmo = () => SNIPER() ? 1 : 10;
 $('gun').onchange = () => { ammo = 0; update(); };
@@ -326,7 +385,7 @@ function update() {
   }
   if (mine && mine.hits > hits) {
     $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 250);
-    navigator.vibrate?.(300); beep(220, .5, 'sawtooth');
+    navigator.vibrate?.(300); streak = 0; beep(220, .5, 'sawtooth');
     $('log').textContent = mine.by + ' ضربك';
   }
   if (mine) hits = mine.hits;
@@ -337,17 +396,19 @@ function update() {
   const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   $('hud').textContent = me ? `⏱ ${time}  |  النقط ${mine?.score || 0}  |  الطلقات ${ammo}` : `وضع تجربة  |  الطلقات ${ammo}`;
   $('fire').textContent = ammo ? 'اضرب' : 'عمّر';
+  extras(left, mine);
 }
 setInterval(() => { if ($('join').hidden) update(); }, 500);
 
 $('fire').onclick = async () => {
-  if (busy || (me && !(game && now() >= game.start && now() < game.end))) return;
+  if (busy || (me && (!running() || frozen()))) return;
   if (!ammo) {
     busy = true; beep(500, .3, 'triangle'); $('log').textContent = 'بيعمّر...';
     setTimeout(() => { ammo = fullAmmo(); busy = false; $('log').textContent = 'جاهز'; update(); }, SNIPER() ? 2000 : 1500);
     return;
   }
   ammo--; beep(900, .15);
+  $('laser').classList.add('on'); setTimeout(() => $('laser').classList.remove('on'), 120);
   const aim = sample(.5, .5);
   // في وضع التجربة الهدف هو الصورة اللي اتاخدت
   const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && !(p.team && p.team === players[me.key].team))
@@ -355,6 +416,7 @@ $('fire').onclick = async () => {
   const scores = others.map(([id, p]) => ({id, name: p.name,
     d: Math.min(...[...p.front, ...p.back].map(c => dist(c, aim)))})).sort((a, b) => a.d - b.d);
   const best = scores[0];
+  if (!best || best.d > .25 || (scores[1] && scores[1].d - best.d < .08)) streak = 0;
   if (!best || best.d > .25) $('log').textContent = 'مجتش';
   else if (scores[1] && scores[1].d - best.d < .08) $('log').textContent = 'مش واضح مين، قرّب شوية';
   else {
@@ -363,7 +425,7 @@ $('fire').onclick = async () => {
       const by = players[me.key].name, t = now();
       const top = Math.max(...Object.values(players).map(p => p.score || 0));
       const king = top > 0 && players[best.id].score === top;
-      const points = (SNIPER() ? 30 : 10) * (king ? 2 : 1);
+      const points = (SNIPER() ? 30 : 10) * (king ? 2 : 1) * (streak >= 2 ? 2 : 1);
       update();
       const res = await playersRef.child(best.id).transaction(p => {
         if (!p) return p;
@@ -371,6 +433,7 @@ $('fire').onclick = async () => {
         return {...p, safe: t + 3000, hits: (p.hits || 0) + 1, by};
       });
       if (res.committed) {
+        streak++;
         playersRef.child(me.key + '/score').transaction(n => (n || 0) + points);
         base.child('feed').set({t, text: `${by} ضرب ${best.name}${king ? ' 👑' : ''} +${points}`});
         beep(1500, .2, 'sine');
