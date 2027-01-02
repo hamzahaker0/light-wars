@@ -35,6 +35,8 @@ button:disabled{opacity:.5}
 select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 #info{position:fixed;top:12px;white-space:pre-line}
 #help{top:140px!important}
+#join{justify-content:safe center!important;overflow-y:auto}
+#join>*{flex-shrink:0}
 </style>
 </head>
 <body>
@@ -43,9 +45,12 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 <div id="join" class="screen">
   <h1>حرب الألوان</h1>
   <input id="name" placeholder="اسمك" maxlength="12">
+  <input id="pass" type="password" placeholder="باسورد الغرفة (اختياري)" maxlength="20">
   <button id="create">اعمل غرفة جديدة</button>
   <input id="room" placeholder="أو اكتب كود غرفة صاحبك" maxlength="8">
   <button id="go">ادخل الغرفة</button>
+  <button id="find">دور على جيمات</button>
+  <div id="found" style="width:100%;max-width:340px;display:grid;gap:10px"></div>
   <div id="msg" class="box" hidden></div>
 </div>
 
@@ -94,6 +99,8 @@ const firebaseConfig = {
   appId: "1:911715288829:web:c1379cc4ad661ffb72e094"
 };
 
+firebase.initializeApp(firebaseConfig);
+const hash = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('');
 const $ = id => document.getElementById(id);
 const v = $('v'), cv = document.createElement('canvas'), cx = cv.getContext('2d', {willReadFrequently:true});
 let players = {}, me = null, playersRef, front = null, hits = 0, ammo = 10, busy = false, game = null, gameRef, offset = 0, roomCode = '', reqRef, requests = {};
@@ -130,11 +137,15 @@ async function enter(create) {
   } catch (e) { return say('الكاميرا مفتحتش. لازم رابط https وتوافق على الإذن.'); }
   try {
     if (firebaseConfig) {
-      firebase.initializeApp(firebaseConfig);
       playersRef = firebase.database().ref('rooms/' + room + '/players');
       const base = firebase.database().ref('rooms/' + room);
-      if (create) await base.child('created').set(true);
-      else if (!(await base.child('created').get()).val()) return say('مفيش غرفة بالكود ده');
+      const key = $('pass').value ? await hash(room + $('pass').value) : '';
+      if (create) await base.update({created: true, pass: key});
+      else {
+        if (!(await base.child('created').get()).val()) return say('مفيش غرفة بالكود ده');
+        const saved = (await base.child('pass').get()).val();
+        if (saved && saved !== key) return say($('pass').value ? 'الباسورد غلط' : 'الغرفة دي بباسورد، اكتبه ودوس ادخل');
+      }
       const all = (await playersRef.get()).val() || {};
       if (Object.keys(all).length >= 8) return say('الغرفة كاملة (8 لاعيبة)');
       me = playersRef.push();
@@ -151,6 +162,26 @@ async function enter(create) {
   $('join').hidden = true;
   startPhoto(name);
 }
+
+$('find').onclick = async () => {
+  $('found').textContent = 'بدور...';
+  try {
+    const rooms = (await firebase.database().ref('rooms').get()).val() || {};
+    const open = Object.entries(rooms).filter(([c, x]) => x.created && x.players);
+    $('found').textContent = open.length ? '' : 'مفيش جيمات مفتوحة دلوقتي';
+    open.forEach(([code, x]) => {
+      const list = Object.values(x.players), b = document.createElement('button');
+      b.textContent = `${x.pass ? '🔒 ' : ''}${code}: ${list.map(p => p.name).join('، ')} (${list.length}/8)`;
+      b.onclick = () => {
+        $('room').value = code;
+        if (!x.pass || $('pass').value) return enter(false);
+        $('pass').focus();
+        $('msg').hidden = false; $('msg').textContent = 'اكتب الباسورد ودوس ادخل الغرفة';
+      };
+      $('found').append(b);
+    });
+  } catch (e) { $('found').textContent = 'مش قادر أجيب الجيمات'; }
+};
 
 // helpKey موجود يبقى أنا بصور واحد تاني
 function startPhoto(name, helpKey) {
