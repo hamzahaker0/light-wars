@@ -55,6 +55,24 @@ body.fire #game{box-shadow:inset 0 0 70px 20px #ff7a00}
 @keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
 .drone{position:fixed;font-size:48px;transform:translate(-50%,-50%);transition:left 1s linear,top 1s linear}
 #up{width:auto;padding:8px 16px}
+/* نيون */
+:root{--ink:#07071a;--c:#00f0ff;--r:#ff2e88;--y:#d6ff3f}
+#join,#lobby,#results{background:linear-gradient(#00f0ff12 1px,transparent 1px) 0 0/32px 32px,linear-gradient(90deg,#00f0ff12 1px,transparent 1px) 0 0/32px 32px,radial-gradient(circle at 50% 0,#3a0f5c,var(--ink) 70%)!important}
+h1,h2{color:#fff;text-shadow:0 0 8px var(--c),0 0 24px var(--c);letter-spacing:1px}
+button{background:#07071acc;color:#fff;border:2px solid var(--c);box-shadow:0 0 12px #00f0ff77,inset 0 0 12px #00f0ff33}
+#create,#go,#start,#snap,#replay{background:linear-gradient(90deg,var(--c),#8a5cff);color:#07071a;border:0}
+.box,input,select{background:#07071ab3;color:#fff;border:1px solid #00f0ff88;box-shadow:0 0 10px #00f0ff44}
+option{color:#000}
+#game select{color:#fff}
+#hud{border-color:var(--y);color:var(--y);font-size:18px}
+#game{display:grid;grid-template-columns:1fr 1fr;align-content:end;justify-items:center;gap:8px}
+#game>*{margin:0;max-width:100%}
+#game>#feed,#game>#log{grid-column:1/-1;padding:4px 12px}
+#game>select,#game>button,#game>label{font-size:14px}
+#game>#fire{grid-column:1/-1;width:104px;height:104px;background:radial-gradient(circle,#ff2e88,#7a0040);border:4px solid #fff;box-shadow:0 0 28px var(--r)}
+#game:before,#game:after{content:"";position:fixed;width:46px;height:46px;border:3px solid var(--c);pointer-events:none}
+#game:before{top:70px;left:10px;border-right:0;border-bottom:0}
+#game:after{top:70px;right:10px;border-left:0;border-bottom:0}
 </style>
 </head>
 <body>
