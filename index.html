@@ -39,6 +39,13 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
 #join>*{flex-shrink:0}
 #game select,#shield{width:auto;padding:8px 16px}
 #game select{color:#000}
+#zoom{width:auto;padding:8px 16px}
+#v{transition:transform .25s}
+#cross:before{content:"";position:absolute;top:-18px;right:-18px;bottom:-18px;left:-18px;border-radius:50%;border:4px solid transparent;border-top-color:var(--y);border-bottom-color:var(--r);animation:spin 1.5s linear infinite}
+#cross.hit{animation:boom .5s}
+#count:not(:empty){animation:spin 1s ease-out infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes boom{50%{transform:rotate(360deg) scale(2);border-color:var(--r)}100%{transform:rotate(720deg)}}
 </style>
 </head>
 <body>
@@ -86,6 +93,7 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
   <div id="feed" class="box" style="white-space:pre-line;font-size:13px" hidden></div>
   <div id="count" style="position:fixed;top:30%;font-size:96px;font-weight:900"></div>
   <select id="gun"><option value="pistol">🔫 مسدس</option><option value="sniper">🎯 قناص (30 نقطة)</option></select>
+  <button id="zoom">🔍 1x</button>
   <button id="shield">🛡️ درع</button>
   <button id="fire">اضرب</button>
   <button id="again">ابدأ من جديد (صورتي)</button>
@@ -273,6 +281,8 @@ $('shield').onclick = () => {
   playersRef.child(me.key + '/safe').set(now() + 5000);
   beep(300, .4, 'sine');
 };
+let zoom = 1;
+$('zoom').onclick = () => { zoom = zoom % 3 + 1; update(); };
 const SNIPER = () => $('gun').value === 'sniper';
 const fullAmmo = () => SNIPER() ? 1 : 10;
 $('gun').onchange = () => { ammo = 0; update(); };
@@ -303,7 +313,9 @@ function update() {
   const left = game ? Math.max(0, Math.ceil((game.end - Math.max(now(), game.start)) / 1000)) : 0;
   const wait = game ? Math.ceil((game.start - now()) / 1000) : 0;
   $('count').textContent = wait > 0 ? wait : '';
-  $('v').style.transform = !$('game').hidden && SNIPER() ? 'scale(2)' : '';
+  const z = SNIPER() ? Math.max(zoom, 2) : zoom;
+  $('v').style.transform = !$('game').hidden ? `scale(${z})` : '';
+  $('zoom').textContent = `🔍 ${z}x`;
   $('feed').hidden = !feed.length; $('feed').textContent = feed.join('\n');
   const cool = Math.ceil((shieldAt - now()) / 1000);
   $('shield').textContent = cool > 0 ? `🛡️ ${cool}` : '🛡️ درع';
@@ -362,6 +374,7 @@ $('fire').onclick = async () => {
         playersRef.child(me.key + '/score').transaction(n => (n || 0) + points);
         base.child('feed').set({t, text: `${by} ضرب ${best.name}${king ? ' 👑' : ''} +${points}`});
         beep(1500, .2, 'sine');
+        $('cross').classList.add('hit'); setTimeout(() => $('cross').classList.remove('hit'), 500);
       } else $('log').textContent = best.name + ' لسه محمي';
     }
   }
