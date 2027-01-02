@@ -47,6 +47,7 @@ select{font:inherit;padding:12px;border-radius:16px;width:100%;max-width:340px}
   <input id="name" placeholder="اسمك" maxlength="12">
   <input id="pass" type="password" placeholder="باسورد الغرفة (اختياري)" maxlength="20">
   <button id="create">اعمل غرفة جديدة</button>
+  <select id="team"><option value="">من غير فرق</option><option value="أحمر">الفريق الأحمر</option><option value="أزرق">الفريق الأزرق</option></select>
   <input id="room" placeholder="أو اكتب كود غرفة صاحبك" maxlength="8">
   <button id="go">ادخل الغرفة</button>
   <button id="find">دور على جيمات</button>
@@ -214,7 +215,7 @@ function finish(name, first, second) {
   if (me) {
     reqRef.child(me.key).remove();
     const old = players[me.key] || {};
-    me.set({name, score: old.score || 0, hits, front: first, back: second, by: ''});
+    me.set({name, team: $('team').value, score: old.score || 0, hits, front: first, back: second, by: ''});
     me.onDisconnect().remove();
   }
   $('photo').hidden = true;
@@ -235,6 +236,15 @@ function onRequests(name) {
 }
 
 const now = () => Date.now() + offset;
+let audio;
+document.addEventListener('click', () => { audio ||= new AudioContext(); audio.resume(); });
+function beep(freq, sec, type = 'square') {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq / 3, t + sec);
+  g.gain.setValueAtTime(.2, t); g.gain.exponentialRampToValueAtTime(.001, t + sec);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + sec);
+}
 $('start').onclick = async () => {
   const reset = {};
   Object.keys(players).forEach(id => reset[id + '/score'] = 0);
@@ -245,7 +255,7 @@ $('replay').onclick = () => gameRef.set(null);
 
 function update() {
   const all = Object.values(players), mine = me && players[me.key];
-  const names = all.map(p => p.name);
+  const names = all.map(p => p.name + (p.team ? ` (${p.team})` : ''));
   const info = `كود الغرفة: ${roomCode}\nاللاعيبة ${names.length} من 8` + (names.length ? '\n' + names.join('، ') : '');
   $('info').hidden = !me;
   $('info').textContent = $('list').textContent = info;
@@ -259,29 +269,31 @@ function update() {
   }
   if (mine && mine.hits > hits) {
     $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 250);
-    navigator.vibrate?.(300);
+    navigator.vibrate?.(300); beep(220, .5, 'sawtooth');
     $('log').textContent = mine.by + ' ضربك';
   }
   if (mine) hits = mine.hits;
   $('rank').textContent = [...all].sort((a, b) => b.score - a.score)
     .map((p, i) => `${i + 1}. ${p.name}: ${p.score} نقطة`).join('\n');
+  const teams = ['أحمر', 'أزرق'].filter(t => all.some(p => p.team === t));
+  if (teams.length) $('rank').textContent = teams.map(t => `الفريق ال${t}: ${all.filter(p => p.team === t).reduce((n, p) => n + p.score, 0)}`).join('\n') + '\n\n' + $('rank').textContent;
   const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   $('hud').textContent = me ? `⏱ ${time}  |  النقط ${mine?.score || 0}  |  الطلقات ${ammo}` : `وضع تجربة  |  الطلقات ${ammo}`;
   $('fire').textContent = ammo ? 'اضرب' : 'عمّر';
 }
 setInterval(() => { if ($('join').hidden) update(); }, 500);
 
-$('fire').onclick = () => {
+$('fire').onclick = async () => {
   if (busy || (me && !(game && game.end > now()))) return;
   if (!ammo) {
-    busy = true; $('log').textContent = 'بيعمّر...';
+    busy = true; beep(500, .3, 'triangle'); $('log').textContent = 'بيعمّر...';
     setTimeout(() => { ammo = 10; busy = false; $('log').textContent = 'جاهز'; update(); }, 1500);
     return;
   }
-  ammo--;
+  ammo--; beep(900, .15);
   const aim = sample(.5, .5);
   // في وضع التجربة الهدف هو الصورة اللي اتاخدت
-  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key)
+  const others = me ? Object.entries(players).filter(([id, p]) => id !== me.key && !(p.team && p.team === players[me.key].team))
                     : [['test', {name:'الهدف', front, back:front}]];
   const scores = others.map(([id, p]) => ({id, name: p.name,
     d: Math.min(...[...p.front, ...p.back].map(c => dist(c, aim)))})).sort((a, b) => a.d - b.d);
@@ -291,9 +303,17 @@ $('fire').onclick = () => {
   else {
     $('log').textContent = 'أصبت ' + best.name;
     if (me) {
-      const by = players[me.key].name;
-      playersRef.child(me.key + '/score').transaction(n => (n || 0) + 10);
-      playersRef.child(best.id).transaction(p => p && {...p, hits: (p.hits || 0) + 1, by});
+      const by = players[me.key].name, t = now();
+      update();
+      const res = await playersRef.child(best.id).transaction(p => {
+        if (!p) return p;
+        if (p.safe > t) return; // لسه محمي
+        return {...p, safe: t + 3000, hits: (p.hits || 0) + 1, by};
+      });
+      if (res.committed) {
+        playersRef.child(me.key + '/score').transaction(n => (n || 0) + 10);
+        beep(1500, .2, 'sine');
+      } else $('log').textContent = best.name + ' لسه محمي';
     }
   }
   update();
